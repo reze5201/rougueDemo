@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>部件化 Buff 肉鸽原型 v3.0</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="hud-group">
+      <div class="bar-wrap"><div id="hp-fill" class="bar-fill bar-hp" style="width:100%"></div><span id="hp-text" class="bar-text">100 / 100</span></div>
+      <div class="bar-wrap" style="width:100px"><div id="sh-fill" class="bar-fill bar-sh" style="width:0%"></div><span id="sh-text" class="bar-text">盾 0</span></div>
+      <span id="room-badge" class="badge">房间 1 / 12</span>
+      <span id="enemy-badge" class="badge">敌人 0</span>
+    </div>
+    <div class="hud-group">
+      <div id="chain-strip" class="chain-strip"><span class="badge" style="color:var(--muted)">元素链：空</span></div>
+    </div>
+    <div class="hud-group" id="active-bar"></div>
+  </header>
+
+  <main id="main">
+    <section id="stage">
+      <canvas id="game-canvas" width="960" height="600"></canvas>
+
+      <!-- 标题覆盖层 -->
+      <div id="overlay-title" class="overlay">
+        <div class="modal">
+          <h1>部件化 Buff 肉鸽 · v3.0 原型</h1>
+          <p class="sub">
+            2D 俯视角肉鸽原型 · 触发器 → 目标 → 效果 → 修饰器自动拼装<br />
+            含 9 分池抽取、元素链相邻反应与顺序终态、预兆保底、10 条双生共鸣、10 条以撒式两两协同
+          </p>
+          <div class="btn-row">
+            <button class="btn" data-rooms="10">10 房快测</button>
+            <button class="btn primary" data-rooms="15">15 房标准</button>
+            <button class="btn" data-rooms="25">25 房长局</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 三选一奖励覆盖层 -->
+      <div id="overlay-reward" class="overlay hidden">
+        <div class="modal">
+          <div id="reward-pool" class="pool-tag">部件池</div>
+          <h2 id="reward-title">清房奖励 · 三选一</h2>
+          <div id="reward-cards" class="cards"></div>
+          <div class="btn-row">
+            <button id="btn-reroll" class="btn warn hidden">主动重抽</button>
+            <button id="btn-skip" class="btn">跳过本次奖励</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子选项覆盖层（元素/跟班/目标组合） -->
+      <div id="overlay-sub" class="overlay hidden">
+        <div class="modal" style="max-width:520px">
+          <h2 id="sub-title">选择参数</h2>
+          <div id="sub-grid" class="sub-grid"></div>
+        </div>
+      </div>
+
+      <!-- 结算覆盖层 -->
+      <div id="overlay-end" class="overlay hidden">
+        <div class="modal" style="max-width:460px">
+          <h1 id="end-title">游戏结束</h1>
+          <p id="end-stats" class="sub"></p>
+          <div class="btn-row">
+            <button id="btn-restart" class="btn primary">再来一局</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside id="sidebar">
+      <div class="side-section">
+        <h3><span>以撒协同 / 双生共鸣</span><span id="syn-count">0</span></h3>
+        <div id="syn-list" class="chip-list"><span style="color:var(--muted)">暂无</span></div>
+      </div>
+      <div class="side-section">
+        <h3><span>部件组合（可改绑/开关）</span><span id="combo-count">0</span></h3>
+        <div id="combo-list"><span style="color:var(--muted)">清房后抽取部件自动拼装</span></div>
+      </div>
+      <div class="side-section">
+        <h3><span>套装进度</span><span>达标后入套装池</span></h3>
+        <div id="set-list"></div>
+      </div>
+      <div class="side-section">
+        <h3><span>当前属性</span></h3>
+        <div id="stat-summary" style="color:var(--muted);line-height:1.6"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="hint-bar">
+    <span>WASD / 方向键移动 · 鼠标瞄准自动开火 · Space / Shift 冲刺闪避 · Q / E / R 主动道具</span>
+    <span id="form-hint">形态：基础投射物</span>
+  </footer>
+</div>
+
+<script src="data.js"></script>
+<script src="engine.js"></script>
+<script src="game.js"></script>
+<script>
+(function () {
+  const DATA = window.RG.DATA;
+  const Engine = window.RG.Engine;
+  const canvas = document.getElementById('game-canvas');
+
+  const elTitle = document.getElementById('overlay-title');
+  const elReward = document.getElementById('overlay-reward');
+  const elSub = document.getElementById('overlay-sub');
+  const elEnd = document.getElementById('overlay-end');
+
+  let currentRoll = null;
+
+  const game = window.RG.Game.create(canvas, {
+    onHud: renderHud,
+    onRoomClear: function () {
+      openReward();
+    },
+    onGameOver: function (summary) {
+      elReward.classList.add('hidden');
+      elSub.classList.add('hidden');
+      elEnd.classList.remove('hidden');
+      document.getElementById('end-title').textContent = summary.victory ? '通关胜利！' : '挑战失败';
+      document.getElementById('end-stats').innerHTML =
+        '到达房间：<b>' + summary.room + ' / ' + summary.maxRooms + '</b><br>' +
+        '击杀敌人：<b>' + summary.kills + '</b> · 总伤害：<b>' + summary.totalDmg + '</b><br>' +
+        'Seed：<code>' + summary.seed + '</code>';
+    }
+  });
+
+  function renderHud(info) {
+    const s = game.getSession();
+    const hpPct = Math.max(0, Math.min(100, (info.hp / Math.max(1, info.maxHp)) * 100));
+    document.getElementById('hp-fill').style.width = hpPct + '%';
+    document.getElementById('hp-text').textContent = Math.ceil(info.hp) + ' / ' + Math.round(info.maxHp);
+    const shCap = Math.max(info.shieldMax || 0, info.shield || 0, 30);
+    document.getElementById('sh-fill').style.width = Math.min(100, (info.shield / shCap) * 100) + '%';
+    document.getElementById('sh-text').textContent = '盾 ' + Math.round(info.shield);
+    document.getElementById('room-badge').textContent = '房间 ' + info.room + ' / ' + info.maxRooms;
+    document.getElementById('enemy-badge').textContent = '敌人 ' + info.enemiesLeft;
+
+    // 元素链
+    const chainEl = document.getElementById('chain-strip');
+    if (!info.chain.length) {
+      chainEl.innerHTML = '<span class="badge" style="color:var(--muted)">元素链：空</span>';
+    } else {
+      let html = info.chain.map(function (eid) {
+        const e = DATA.ELEMENTS[eid];
+        return '<span class="elem-pill" style="background:' + (e ? e.color : '#ccc') + '">' + (e ? e.name : eid) + '</span>';
+      }).join('<span style="color:var(--muted)">→</span>');
+      if (info.finalInfo && info.finalInfo.data) {
+        html += ' <span class="final-pill">终态：' + info.finalInfo.data.name + '</span>';
+      }
+      chainEl.innerHTML = html;
+    }
+
+    // 主动槽
+    const actBar = document.getElementById('active-bar');
+    const keys = ['Q', 'E', 'R'];
+    actBar.innerHTML = info.activeSlots.map(function (slot, idx) {
+      const item = DATA.OVERALL_ITEMS[slot.id];
+      const ready = slot.charge >= slot.maxCharge;
+      return '<button class="active-btn ' + (ready ? 'ready' : '') + '" data-slot="' + idx + '" ' + (ready ? '' : 'disabled') + '>' +
+        keys[idx] + ' ' + (item ? item.name : slot.id) + ' (' + slot.charge + '/' + slot.maxCharge + ')</button>';
+    }).join('');
+    actBar.querySelectorAll('button').forEach(function (btn) {
+      btn.onclick = function () {
+        const res = game.useActiveSlot(Number(btn.dataset.slot));
+        if (res === 'reroll') openReward();
+      };
+    });
+
+    // 形态提示
+    const formItem = s.currentForm ? DATA.OVERALL_ITEMS[s.currentForm] : null;
+    document.getElementById('form-hint').textContent = '形态：' + (formItem ? formItem.name : '基础投射物') + ' · 抽取 #' + s.drawIndex;
+
+    renderSidebar(s, info.stats);
+  }
+
+  function renderSidebar(s, st) {
+    // 协同 + 共鸣
+    const synList = document.getElementById('syn-list');
+    const items = [];
+    s.synergies.forEach(function (id) {
+      const syn = DATA.SYNERGIES.find(function (x) { return x.id === id; });
+      if (syn) items.push('<span class="chip syn" title="' + syn.desc + '">★ ' + syn.name + '</span>');
+    });
+    s.resonances.forEach(function (id) {
+      const res = DATA.RESONANCES.find(function (x) { return x.id === id; });
+      if (res) items.push('<span class="chip res" title="' + res.desc + '">◈ ' + res.name + '</span>');
+    });
+    document.getElementById('syn-count').textContent = items.length;
+    synList.innerHTML = items.length ? items.join('') : '<span style="color:var(--muted)">暂无</span>';
+
+    // 组合列表
+    const comboList = document.getElementById('combo-list');
+    document.getElementById('combo-count').textContent = s.combos.length;
+    if (!s.combos.length) {
+      comboList.innerHTML = '<span style="color:var(--muted)">清房后抽取部件自动拼装</span>';
+    } else {
+      comboList.innerHTML = s.combos.map(function (c) {
+        const ti = Engine.findTriggerInst(s, c.triggerInstanceId);
+        const ei = Engine.findEffectInst(s, c.effectInstanceId);
+        const td = ti ? DATA.TRIGGERS[ti.triggerId] : null;
+        const ed = ei ? DATA.EFFECTS[ei.effectId] : null;
+        const mods = c.modifierInstanceIds.map(function (mid) {
+          const mi = Engine.findModifierInst(s, mid);
+          return mi && DATA.MODIFIERS[mi.modifierId] ? DATA.MODIFIERS[mi.modifierId].name : '';
+        }).filter(Boolean);
+        const opts = s.triggerInstances.map(function (t) {
+          const d = DATA.TRIGGERS[t.triggerId];
+          const ok = ed && Engine.matchEffect(s, ed, t) && Engine.selectorLegal(ed.selector, Engine.getTriggerEvent(s, t));
+          if (!ok && t.instanceId !== c.triggerInstanceId) return '';
+          return '<option value="' + t.instanceId + '"' + (t.instanceId === c.triggerInstanceId ? ' selected' : '') + '>' +
+            (t.implicit ? '命中(隐式)' : (d ? d.name : t.triggerId)) + '</option>';
+        }).join('');
+        const extra = ei && ei.elementChoice ? ' (' + (DATA.ELEMENTS[ei.elementChoice]?.name || ei.elementChoice) + ')' :
+          ei && ei.spawnKind ? ' (' + (ei.spawnKind === 'micro' ? '微型' : '主跟班') + ')' : '';
+        return '<div class="combo-card ' + (c.enabled ? '' : 'disabled') + '">' +
+          '<div class="combo-top"><b>' + (td ? td.name : '?') + ' → ' + (ed ? ed.name : '?') + extra + '</b>' +
+          '<button class="mini-btn" data-toggle="' + c.id + '">' + (c.enabled ? '开' : '关') + '</button></div>' +
+          (mods.length ? '<div class="combo-mods">修饰：' + mods.join(' · ') + '</div>' : '') +
+          '<div class="combo-rebind"><select data-rebind="' + c.id + '">' + opts + '</select></div>' +
+          '</div>';
+      }).join('');
+      comboList.querySelectorAll('[data-toggle]').forEach(function (b) {
+        b.onclick = function () { Engine.toggleCombo(s, b.dataset.toggle); renderSidebar(s, st); };
+      });
+      comboList.querySelectorAll('[data-rebind]').forEach(function (sel) {
+        sel.onchange = function () { Engine.rebindEffect(s, sel.dataset.rebind, sel.value); renderSidebar(s, st); };
+      });
+    }
+
+    // 套装进度
+    const sets = Engine.getSetStatuses(s);
+    document.getElementById('set-list').innerHTML = sets.map(function (x) {
+      const reqStr = Object.keys(x.req).map(function (k) { return k + ':' + x.counts[k] + '/' + x.req[k]; }).join(' ');
+      const label = x.status === 'active' ? '已激活' : x.status === 'ready' ? '达标待抽' : reqStr;
+      return '<div class="set-row"><span>' + x.name + '</span><span class="st-' + x.status + '">' + label + '</span></div>';
+    }).join('');
+
+    // 属性
+    document.getElementById('stat-summary').innerHTML =
+      '攻击 ' + st.dmg.toFixed(1) + ' · 攻速 ' + st.fireRate.toFixed(2) + '/s<br>' +
+      '暴击 ' + Math.round(st.critChance * 100) + '% · 暴伤 ×' + st.critDmg.toFixed(2) + '<br>' +
+      '闪避 ' + Math.round(st.dodge * 100) + '% · 减伤 ' + Math.round(st.dr * 100) + '% · 投射物 ' + st.projCount + '<br>' +
+      '链上限 ' + st.chainLimit + ' · 链深 ' + st.maxDepth + ' · 幸运 ' + st.luck;
+  }
+
+  function findSynHint(itemId, s) {
+    const hints = [];
+    DATA.SYNERGIES.forEach(function (syn) {
+      if (s.synergies.indexOf(syn.id) !== -1) return;
+      const other = syn.req[0] === itemId ? syn.req[1] : (syn.req[1] === itemId ? syn.req[0] : null);
+      if (other && Engine.hasEffectId(s, other)) hints.push('可激活协同「' + syn.name + '」');
+    });
+    return hints.join(' / ');
+  }
+
+  function openReward() {
+    const s = game.getSession();
+    currentRoll = Engine.rollChoices(s);
+    document.getElementById('reward-pool').textContent = '抽池：' + currentRoll.poolName + '（第 ' + (s.drawIndex + 1) + ' 抽）';
+    const cardsEl = document.getElementById('reward-cards');
+    const kindMap = { trigger: '触发器', effect: '效果', modifier: '修饰器', overall: '整体' };
+    cardsEl.innerHTML = currentRoll.items.map(function (it) {
+      const hint = findSynHint(it.id, s);
+      const tags = (it.tags || []).map(function (t) { return '<span class="tag">' + t + '</span>'; }).join('');
+      const desc = it.desc || (it.subtype === 'trigger' ? '事件：' + it.event + ' · ICD ' + it.baseIcd + 's' : '');
+      return '<div class="card" data-id="' + it.id + '">' +
+        '<div class="c-head"><span class="c-name">' + it.name + '</span><span class="c-kind">' + (kindMap[it.subtype] || '整体') + '</span></div>' +
+        '<div class="c-desc">' + desc + '</div>' +
+        (hint ? '<div class="syn-hint">★ ' + hint + '</div>' : '') +
+        (tags ? '<div class="c-tags">' + tags + '</div>' : '') +
+        '</div>';
+    }).join('');
+    cardsEl.querySelectorAll('.card').forEach(function (card) {
+      card.onclick = function () { pickItem(card.dataset.id); };
+    });
+
+    const rerollIdx = s.activeSlots.findIndex(function (x) { return x.id === 'active_reroll' && x.charge >= x.maxCharge; });
+    const btnReroll = document.getElementById('btn-reroll');
+    if (rerollIdx !== -1) {
+      btnReroll.classList.remove('hidden');
+      btnReroll.onclick = function () {
+        if (game.useActiveSlot(rerollIdx) === 'reroll') openReward();
+      };
+    } else {
+      btnReroll.classList.add('hidden');
+    }
+
+    elReward.classList.remove('hidden');
+  }
+
+  function finishAcquire(res) {
+    if (res) {
+      res.newSynergies.forEach(function (syn) { game.pushBanner('★ 以撒协同：' + syn.name + ' — ' + syn.desc, syn.color || '#ffd93d'); });
+      res.newResonances.forEach(function (r) { game.pushBanner('◈ 双生共鸣：' + r.name + ' — ' + r.desc, '#c084fc'); });
+    }
+    elSub.classList.add('hidden');
+    elReward.classList.add('hidden');
+    game.continueNextRoom();
+  }
+
+  function pickItem(itemId) {
+    const s = game.getSession();
+    const item = DATA.ITEMS_BY_ID[itemId];
+    if (!item) return;
+    if (item.elementChoice) {
+      showSubPicker('选择施加元素', DATA.ELEMENT_ORDER.map(function (eid) {
+        const el = DATA.ELEMENTS[eid];
+        return { label: el.name, color: el.color, onClick: function () { finishAcquire(Engine.acquireItem(s, itemId, { elementChoice: eid, pool: currentRoll.pool })); } };
+      }));
+      return;
+    }
+    if (item.spawnChoice) {
+      showSubPicker('选择召唤类型', [
+        { label: '主跟班（上限10）', onClick: function () { finishAcquire(Engine.acquireItem(s, itemId, { spawnKind: 'main', pool: currentRoll.pool })); } },
+        { label: '微型体（上限30）', onClick: function () { finishAcquire(Engine.acquireItem(s, itemId, { spawnKind: 'micro', pool: currentRoll.pool })); } }
+      ]);
+      return;
+    }
+    if (item.id === 'E_trigger' && s.combos.length > 0) {
+      showSubPicker('选择要触发的目标组合', s.combos.map(function (c) {
+        const ti = Engine.findTriggerInst(s, c.triggerInstanceId);
+        const ei = Engine.findEffectInst(s, c.effectInstanceId);
+        const label = (ti && DATA.TRIGGERS[ti.triggerId]?.name || '?') + ' → ' + (ei && DATA.EFFECTS[ei.effectId]?.name || '?');
+        return { label: label, onClick: function () { finishAcquire(Engine.acquireItem(s, itemId, { targetComboId: c.id, pool: currentRoll.pool })); } };
+      }));
+      return;
+    }
+    const st = Engine.computeStats(s);
+    if (itemId.indexOf('active_') === 0 && itemId !== 'active_slot_up' && s.activeSlots.length >= st.activeSlotCap) {
+      const opts = s.activeSlots.map(function (slot, idx) {
+        return { label: '替换：' + (DATA.OVERALL_ITEMS[slot.id]?.name || slot.id), onClick: function () { finishAcquire(Engine.acquireItem(s, itemId, { replaceSlot: idx, pool: currentRoll.pool })); } };
+      });
+      opts.push({ label: '放弃新道具', onClick: function () { Engine.skipReward(s); finishAcquire(null); } });
+      showSubPicker('主动槽已满，请选择替换', opts);
+      return;
+    }
+    finishAcquire(Engine.acquireItem(s, itemId, { pool: currentRoll.pool }));
+  }
+
+  function showSubPicker(title, options) {
+    document.getElementById('sub-title').textContent = title;
+    const grid = document.getElementById('sub-grid');
+    grid.innerHTML = '';
+    options.forEach(function (o) {
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.textContent = o.label;
+      if (o.color) btn.style.borderColor = o.color;
+      btn.onclick = o.onClick;
+      grid.appendChild(btn);
+    });
+    elSub.classList.remove('hidden');
+  }
+
+  document.getElementById('btn-skip').onclick = function () {
+    Engine.skipReward(game.getSession());
+    elReward.classList.add('hidden');
+    game.continueNextRoom();
+  };
+  document.querySelectorAll('#overlay-title [data-rooms]').forEach(function (btn) {
+    btn.onclick = function () {
+      elTitle.classList.add('hidden');
+      game.startRun(Number(btn.dataset.rooms));
+    };
+  });
+  document.getElementById('btn-restart').onclick = function () {
+    elEnd.classList.add('hidden');
+    elTitle.classList.remove('hidden');
+  };
+})();
+</script>
+</body>
+</html>
